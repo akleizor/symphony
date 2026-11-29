@@ -255,8 +255,11 @@ codex:
   (default `https://api.github.com`, HTTPS only). Set explicit `active_states` and
   `terminal_states`; active entries may be `open` and terminal entries may be `closed`.
 - Reads and identity: polling is scoped to the configured repository; `issue.id` is the
-  repository issue number, `issue.identifier` is `GH-<number>`, hidden or deleted `404` issues are
-  omitted on refresh, and pull requests returned by the Issues API are not dispatchable.
+  repository issue number, `issue.identifier` is `GH-<number>`, and pull requests returned by the
+  Issues API are not dispatchable. Hidden or deleted `404` issues are omitted on refresh; an issue
+  transferred to another repository (the old path redirects to its new home) or reported as
+  `410 Gone` refreshes as terminal under the requested id, so its run stops and its workspace is
+  cleaned.
 - Tool and auth: `github_api` accepts a relative REST `path` plus optional `params` and JSON
   `body`; Symphony executes it host-side with the session-bound token, removes configured tracker
   credentials and provider authentication aliases from the Codex child, and leaves raw tool access
