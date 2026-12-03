@@ -141,7 +141,7 @@ defmodule SymphonyElixir.GitHub.Client do
 
       ids ->
         with {:ok, github_settings} <- settings(tracker_settings) do
-          fetch_issue_ids(ids, github_settings, request_fun, [])
+          fetch_issue_ids(ids, github_settings, request_fun, terminal_state(tracker_settings), [])
         end
     end
   end
@@ -189,9 +189,10 @@ defmodule SymphonyElixir.GitHub.Client do
     end
   end
 
-  defp fetch_issue_ids([], _settings, _request_fun, acc), do: {:ok, Enum.reverse(acc)}
+  defp fetch_issue_ids([], _settings, _request_fun, _terminal_state, acc),
+    do: {:ok, Enum.reverse(acc)}
 
-  defp fetch_issue_ids([id | rest], settings, request_fun, acc) do
+  defp fetch_issue_ids([id | rest], settings, request_fun, terminal_state, acc) do
     with {:ok, issue_number} <- parse_issue_number(id),
          {:ok, payload} <-
            request_with_settings(
@@ -203,23 +204,113 @@ defmodule SymphonyElixir.GitHub.Client do
              request_fun,
              true
            ) do
-      continue_issue_id_fetch(payload, rest, settings, request_fun, acc)
+      case issue_id_refresh(payload, issue_number, settings.repo, terminal_state) do
+        {:ok, nil} -> fetch_issue_ids(rest, settings, request_fun, terminal_state, acc)
+        {:ok, issue} -> fetch_issue_ids(rest, settings, request_fun, terminal_state, [issue | acc])
+        {:error, _reason} = error -> error
+      end
     end
   end
 
-  defp continue_issue_id_fetch(:not_found, rest, settings, request_fun, acc) do
-    fetch_issue_ids(rest, settings, request_fun, acc)
+  defp issue_id_refresh(:not_found, _issue_number, _repo, _terminal_state), do: {:ok, nil}
+
+  # A deleted issue answers 410 Gone: report it terminal under the requested id.
+  defp issue_id_refresh(:gone, issue_number, _repo, terminal_state) do
+    log_terminal_refresh(issue_number, "the issue was deleted")
+    {:ok, terminal_issue(issue_number, terminal_state)}
   end
 
-  defp continue_issue_id_fetch(%{} = raw_issue, rest, settings, request_fun, acc) do
-    case normalize_issue(raw_issue, settings.repo) do
-      %Issue{} = issue -> fetch_issue_ids(rest, settings, request_fun, [issue | acc])
-      nil -> {:error, :github_unknown_payload}
+  defp issue_id_refresh(%{} = raw_issue, issue_number, repo, terminal_state) do
+    if transferred_issue?(raw_issue, issue_number, repo) do
+      log_terminal_refresh(issue_number, "the issue moved to another repository")
+      {:ok, terminal_issue(issue_number, terminal_state)}
+    else
+      case normalize_issue(raw_issue, repo) do
+        %Issue{} = issue -> {:ok, issue}
+        nil -> {:error, :github_unknown_payload}
+      end
     end
   end
 
-  defp continue_issue_id_fetch(_payload, _rest, _settings, _request_fun, _acc) do
-    {:error, :github_unknown_payload}
+  defp issue_id_refresh(_payload, _issue_number, _repo, _terminal_state),
+    do: {:error, :github_unknown_payload}
+
+  # A transferred issue answers the old repository's path with a redirect to its new home, so the
+  # payload carries the target repository's issue: a different issue number or repository. Reporting
+  # it terminal under the requested id routes it through the orchestrator's existing terminal path:
+  # the agent stops and the workspace is removed. A 404 stays missing so a lost token or permission
+  # can never wipe a workspace.
+  defp transferred_issue?(raw_issue, requested_number, repo) do
+    raw_issue["number"] != requested_number or issue_in_another_repository?(raw_issue, repo)
+  end
+
+  defp issue_in_another_repository?(raw_issue, repo) do
+    requested_repo = String.downcase(repo)
+
+    Enum.any?(["repository_url", "html_url", "url"], fn field ->
+      case issue_repository(raw_issue[field]) do
+        nil -> false
+        issue_repo -> String.downcase(issue_repo) != requested_repo
+      end
+    end)
+  end
+
+  defp issue_repository(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{path: path} when is_binary(path) ->
+        path
+        |> String.split("/", trim: true)
+        |> repository_from_segments()
+
+      _ ->
+        nil
+    end
+  end
+
+  defp issue_repository(_url), do: nil
+
+  defp repository_from_segments([owner, repo, "issues", _number | _rest]),
+    do: repository_name(owner, repo)
+
+  defp repository_from_segments(segments) do
+    case Enum.find_index(segments, &(&1 == "repos")) do
+      nil ->
+        nil
+
+      index ->
+        case Enum.slice(segments, index + 1, 2) do
+          [owner, repo] -> repository_name(owner, repo)
+          _ -> nil
+        end
+    end
+  end
+
+  defp repository_name(owner, repo) when is_binary(owner) and is_binary(repo),
+    do: String.trim_trailing("#{owner}/#{repo}", ".git")
+
+  defp repository_name(_owner, _repo), do: nil
+
+  defp terminal_issue(issue_number, state) do
+    %Issue{
+      id: Integer.to_string(issue_number),
+      identifier: "GH-#{issue_number}",
+      state: state
+    }
+  end
+
+  defp log_terminal_refresh(issue_number, reason) do
+    Logger.info("GitHub issue no longer in this repository: issue_id=#{issue_number} issue_identifier=GH-#{issue_number} reason=#{reason}; treating it as terminal")
+  end
+
+  # The orchestrator stops a run only in a state its workflow calls terminal. A GitHub issue is
+  # either open or closed, and closed is the only terminal state the adapter accepts.
+  defp terminal_state(tracker_settings) do
+    tracker_settings
+    |> Map.get(:terminal_states)
+    |> List.wrap()
+    |> Enum.find_value("closed", fn state ->
+      if present_string?(state), do: state |> String.trim() |> String.downcase()
+    end)
   end
 
   defp normalize_state_page(payload, repo, requested_states) do
@@ -323,6 +414,9 @@ defmodule SymphonyElixir.GitHub.Client do
 
       {:ok, %{status: 404}} when allow_not_found ->
         {:ok, :not_found}
+
+      {:ok, %{status: 410}} when allow_not_found ->
+        {:ok, :gone}
 
       {:ok, %{status: status}} when is_integer(status) ->
         Logger.error("GitHub API request failed status=#{status} method=#{method} path=#{path}")

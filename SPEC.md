@@ -1221,6 +1221,11 @@ An implementation MUST support these adapter operations:
    - An empty `issue_ids` list MUST return an empty result without a provider request.
    - IDs no longer visible in the configured scope are omitted; the orchestrator treats omission as
      "no longer visible" rather than inventing a synthetic state.
+   - An adapter MAY report an issue that left the configured scope through a provider redirect to
+     another scope, or that the provider reports as `410 Gone`, under the requested ID in the
+     workflow's terminal state so the orchestrator stops the run and cleans its workspace through
+     its terminal path. A plain `404` MUST stay an omission: lost credentials or permissions must
+     never be treated as deletion.
 
 Both operations return either `ok(list<Issue>)` or an adapter error. For portability, an adapter
 error SHOULD expose a stable category and human-readable message. An implementation MAY use a

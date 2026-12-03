@@ -306,6 +306,107 @@ defmodule SymphonyElixir.GitHub.AdapterTest do
              )
   end
 
+  test "a transferred or deleted issue refreshes as terminal under the requested id" do
+    request_fun = fn "GET", path, %{}, nil, _settings ->
+      send(self(), {:github_id_path, path})
+
+      case path do
+        "/repos/octo/repo/issues/1724" ->
+          # GitHub answers the old path with a 301 to the target repository's issue.
+          {:ok, %{status: 200, body: other_repository_issue(1927)}}
+
+        "/repos/octo/repo/issues/1725" ->
+          # A transfer can land on the same number in its new repository.
+          {:ok, %{status: 200, body: other_repository_issue(1725)}}
+
+        "/repos/octo/repo/issues/1726" ->
+          # The redirect alone shows in the returned number, without repository metadata.
+          {:ok, %{status: 200, body: raw_issue(1928)}}
+
+        "/repos/octo/repo/issues/410" ->
+          {:ok, %{status: 410, body: %{"message" => "Gone"}}}
+
+        "/repos/octo/repo/issues/404" ->
+          {:ok, %{status: 404, body: %{"message" => "Not Found"}}}
+      end
+    end
+
+    assert {:ok, [moved, renumbered, redirected, deleted]} =
+             GitHubClient.fetch_issues_by_ids_for_test(
+               ["1724", "1725", "1726", "410", "404"],
+               tracker_settings(),
+               request_fun
+             )
+
+    assert %Issue{id: "1724", identifier: "GH-1724", state: "closed"} = moved
+    assert %Issue{id: "1725", identifier: "GH-1725", state: "closed"} = renumbered
+    assert %Issue{id: "1726", identifier: "GH-1726", state: "closed"} = redirected
+    assert %Issue{id: "410", identifier: "GH-410", state: "closed"} = deleted
+
+    assert_receive {:github_id_path, "/repos/octo/repo/issues/404"}
+  end
+
+  test "a running issue transferred to another repository stops and its workspace is removed" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-transferred-issue-#{System.unique_integer([:positive])}"
+      )
+
+    issue_number = System.unique_integer([:positive])
+    issue_id = Integer.to_string(issue_number)
+    issue_identifier = "GH-#{issue_number}"
+    workspace = Path.join(test_root, issue_identifier)
+
+    try do
+      write_github_workflow!(Workflow.workflow_file_path(), "test-token", workspace_root: test_root)
+
+      File.mkdir_p!(workspace)
+
+      agent_pid =
+        spawn(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      state = %Orchestrator.State{
+        running: %{
+          issue_id => %{
+            pid: agent_pid,
+            ref: nil,
+            identifier: issue_identifier,
+            issue: %Issue{id: issue_id, identifier: issue_identifier, state: "open"},
+            started_at: DateTime.utc_now()
+          }
+        },
+        claimed: MapSet.new([issue_id]),
+        codex_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
+        retry_attempts: %{}
+      }
+
+      request_fun = fn "GET", _path, %{}, nil, _settings ->
+        {:ok, %{status: 200, body: other_repository_issue(issue_number + 1)}}
+      end
+
+      assert {:ok, [%Issue{id: ^issue_id, state: "closed"} = refreshed]} =
+               GitHubClient.fetch_issues_by_ids_for_test(
+                 [issue_id],
+                 tracker_settings(),
+                 request_fun
+               )
+
+      updated_state = Orchestrator.reconcile_issue_states_for_test([refreshed], state)
+
+      refute Map.has_key?(updated_state.running, issue_id)
+      refute MapSet.member?(updated_state.claimed, issue_id)
+      refute Process.alive?(agent_pid)
+      refute File.exists?(workspace)
+    after
+      File.rm_rf(test_root)
+    end
+  end
+
   test "github_api preserves REST status and body while rejecting unsafe arguments" do
     test_pid = self()
     tracker_settings = tracker_settings()
@@ -496,7 +597,20 @@ defmodule SymphonyElixir.GitHub.AdapterTest do
     }
   end
 
-  defp write_github_workflow!(path, token) do
+  defp other_repository_issue(number) do
+    raw_issue(number)
+    |> Map.put("html_url", "https://github.test/other/repo/issues/#{number}")
+    |> Map.put("repository_url", "https://api.github.test/repos/other/repo")
+    |> Map.put("url", "https://api.github.test/repos/other/repo/issues/#{number}")
+  end
+
+  defp write_github_workflow!(path, token, opts \\ []) do
+    workspace =
+      case Keyword.get(opts, :workspace_root) do
+        nil -> ""
+        root -> "workspace:\n  root: #{Jason.encode!(root)}\n"
+      end
+
     File.write!(
       path,
       """
@@ -508,7 +622,7 @@ defmodule SymphonyElixir.GitHub.AdapterTest do
           token: #{Jason.encode!(token)}
         active_states: ["open"]
         terminal_states: ["closed"]
-      ---
+      #{workspace}---
 
       You are working on {{ issue.identifier }}.
       """
