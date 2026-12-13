@@ -748,6 +748,34 @@ defmodule SymphonyElixir.CoreTest do
     end
   end
 
+  test "startup preserves the terminal polling window across its cleanup hooks" do
+    test_root = Path.join(System.tmp_dir!(), "symphony-terminal-window-#{System.unique_integer([:positive])}")
+    marker = Path.join(test_root, "hook-start")
+    previous_memory_issues = Application.get_env(:symphony_elixir, :memory_tracker_issues)
+
+    try do
+      File.mkdir_p!(Path.join(test_root, "MT-701"))
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        tracker_kind: "memory",
+        workspace_root: test_root,
+        tracker_terminal_states: ["Closed"],
+        hook_before_remove: ~s|elixir --erl '+S 1:1' -e 'IO.write(DateTime.to_iso8601(DateTime.utc_now()))' > "#{marker}"|
+      )
+
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+        %Issue{id: "701", identifier: "MT-701", state: "Closed", title: "Closed on startup", labels: []}
+      ])
+
+      {:ok, state} = Orchestrator.init([])
+      {:ok, hook_start, 0} = marker |> File.read!() |> DateTime.from_iso8601()
+      assert DateTime.compare(state.terminal_poll_since, hook_start) in [:lt, :eq]
+    after
+      restore_app_env(:memory_tracker_issues, previous_memory_issues)
+      File.rm_rf(test_root)
+    end
+  end
+
   test "missing running issues stop active agents without cleaning the workspace" do
     test_root =
       Path.join(
