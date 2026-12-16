@@ -15,6 +15,11 @@ defmodule SymphonyElixir.GitHub.AdapterTest do
       send(self(), {:github_ids_called, ids})
       {:ok, ids}
     end
+
+    def fetch_issues_updated_since(states, since) do
+      send(self(), {:github_updated_since_called, states, since})
+      {:ok, {states, since}}
+    end
   end
 
   setup do
@@ -63,6 +68,11 @@ defmodule SymphonyElixir.GitHub.AdapterTest do
 
     assert {:ok, ["42"]} = GitHubAdapter.fetch_issues_by_ids(["42"])
     assert_receive {:github_ids_called, ["42"]}
+
+    assert {:ok, {["closed"], "2026-01-01T00:00:00Z"}} =
+             GitHubAdapter.fetch_issues_updated_since(["closed"], "2026-01-01T00:00:00Z")
+
+    assert_receive {:github_updated_since_called, ["closed"], "2026-01-01T00:00:00Z"}
 
     assert [%{"name" => "github_api"}] = GitHubAdapter.agent_tool_specs()
 

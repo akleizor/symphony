@@ -748,6 +748,34 @@ defmodule SymphonyElixir.CoreTest do
     end
   end
 
+  test "startup preserves the terminal polling window across its cleanup hooks" do
+    test_root = Path.join(System.tmp_dir!(), "symphony-terminal-window-#{System.unique_integer([:positive])}")
+    marker = Path.join(test_root, "hook-start")
+    previous_memory_issues = Application.get_env(:symphony_elixir, :memory_tracker_issues)
+
+    try do
+      File.mkdir_p!(Path.join(test_root, "MT-701"))
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        tracker_kind: "memory",
+        workspace_root: test_root,
+        tracker_terminal_states: ["Closed"],
+        hook_before_remove: ~s|elixir --erl '+S 1:1' -e 'IO.write(DateTime.to_iso8601(DateTime.utc_now()))' > "#{marker}"|
+      )
+
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+        %Issue{id: "701", identifier: "MT-701", state: "Closed", title: "Closed on startup", labels: []}
+      ])
+
+      {:ok, state} = Orchestrator.init([])
+      {:ok, hook_start, 0} = marker |> File.read!() |> DateTime.from_iso8601()
+      assert DateTime.compare(state.terminal_poll_since, hook_start) in [:lt, :eq]
+    after
+      restore_app_env(:memory_tracker_issues, previous_memory_issues)
+      File.rm_rf(test_root)
+    end
+  end
+
   test "missing running issues stop active agents without cleaning the workspace" do
     test_root =
       Path.join(
@@ -1088,7 +1116,13 @@ defmodule SymphonyElixir.CoreTest do
     busy = %{"busy" => %{issue: %Issue{id: "busy", identifier: "MT-0", state: "In Progress"}, identifier: "MT-0"}}
 
     # the poll saw the priority:1 issue while every slot was busy
-    polled = Orchestrator.choose_issues_for_test([urgent], %Orchestrator.State{max_concurrent_agents: 1, running: busy, task_supervisor: task_supervisor})
+    state = %Orchestrator.State{
+      max_concurrent_agents: 1,
+      running: busy,
+      task_supervisor: task_supervisor
+    }
+
+    polled = Orchestrator.choose_issues_for_test([urgent], state)
     assert polled.waiting_rank == 1
     # a running issue of worse priority is outranked, so its worker ends its run after the turn; a peer is not
     assert {:reply, true, _} = Orchestrator.handle_call({:outranked?, nil}, self(), polled)
@@ -2069,9 +2103,12 @@ defmodule SymphonyElixir.CoreTest do
     end
   end
 
-  # A worker went on to its next turn with a better-priority issue waiting, so mindmur's slots stayed held 0.5-4.7 h each
+  # A worker went on to its next turn with a better-priority issue waiting, holding mindmur slots 0.5-4.7 h each
   # while its red-main fix (priority:1) waited (2026-11-27): an outranked run ends after its turn, as at max_turns
-  for {label, outranked, starts} <- [{"once agent.max_turns is reached", false, 2}, {"once a better-priority issue waits", true, 1}] do
+  for {label, outranked, starts} <- [
+        {"once agent.max_turns is reached", false, 2},
+        {"once a better-priority issue waits", true, 1}
+      ] do
     @tag outranked: outranked, starts: starts
     test "agent runner stops continuing #{label}", %{outranked: outranked, starts: starts} do
       test_root =
@@ -2525,5 +2562,27 @@ defmodule SymphonyElixir.CoreTest do
     after
       File.rm_rf(test_root)
     end
+  end
+
+  test "memory tracker ignores issues without updated_at when filtering updated_since" do
+    previous = Application.get_env(:symphony_elixir, :memory_tracker_issues)
+
+    on_exit(fn ->
+      if is_nil(previous) do
+        Application.delete_env(:symphony_elixir, :memory_tracker_issues)
+      else
+        Application.put_env(:symphony_elixir, :memory_tracker_issues, previous)
+      end
+    end)
+
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+      %Issue{id: "nil-ts", identifier: "MT-NIL", title: "No timestamp", state: "Done", updated_at: nil}
+    ])
+
+    assert {:ok, []} =
+             SymphonyElixir.Tracker.Memory.fetch_issues_updated_since(
+               ["Done"],
+               "2026-01-01T00:00:00Z"
+             )
   end
 end

@@ -858,10 +858,11 @@ observed, so its workspace would stay until the next restart.
 
 Each poll therefore:
 
-1. Reads issues in terminal states updated since the previous read. The `since` value is the
-   previous read's completion time minus 60 s, so an update during the request is not skipped.
+1. Records the start time, then reads terminal issues updated since the previous watermark minus 60 s.
 2. Removes the workspace of each returned issue whose state is terminal.
-3. Advances the watermark on success only; a failed read is logged and retried on the next poll.
+3. On success, advances the watermark to the recorded start time. The startup sweep uses the same
+   rule, so closes during a read or its cleanup remain eligible for the next poll. A failed read
+   is logged and leaves the watermark unchanged.
 4. If the startup cleanup's fetch failed, the first poll retries the full terminal read.
 5. An adapter without an incremental read skips this reconcile; startup cleanup still applies.
 
