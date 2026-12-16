@@ -1116,7 +1116,13 @@ defmodule SymphonyElixir.CoreTest do
     busy = %{"busy" => %{issue: %Issue{id: "busy", identifier: "MT-0", state: "In Progress"}, identifier: "MT-0"}}
 
     # the poll saw the priority:1 issue while every slot was busy
-    polled = Orchestrator.choose_issues_for_test([urgent], %Orchestrator.State{max_concurrent_agents: 1, running: busy, task_supervisor: task_supervisor})
+    state = %Orchestrator.State{
+      max_concurrent_agents: 1,
+      running: busy,
+      task_supervisor: task_supervisor
+    }
+
+    polled = Orchestrator.choose_issues_for_test([urgent], state)
     assert polled.waiting_rank == 1
     # a running issue of worse priority is outranked, so its worker ends its run after the turn; a peer is not
     assert {:reply, true, _} = Orchestrator.handle_call({:outranked?, nil}, self(), polled)
@@ -2097,9 +2103,12 @@ defmodule SymphonyElixir.CoreTest do
     end
   end
 
-  # A worker went on to its next turn with a better-priority issue waiting, so mindmur's slots stayed held 0.5-4.7 h each
+  # A worker went on to its next turn with a better-priority issue waiting, holding mindmur slots 0.5-4.7 h each
   # while its red-main fix (priority:1) waited (2026-11-27): an outranked run ends after its turn, as at max_turns
-  for {label, outranked, starts} <- [{"once agent.max_turns is reached", false, 2}, {"once a better-priority issue waits", true, 1}] do
+  for {label, outranked, starts} <- [
+        {"once agent.max_turns is reached", false, 2},
+        {"once a better-priority issue waits", true, 1}
+      ] do
     @tag outranked: outranked, starts: starts
     test "agent runner stops continuing #{label}", %{outranked: outranked, starts: starts} do
       test_root =
