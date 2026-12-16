@@ -57,6 +57,9 @@ defmodule SymphonyElixir.Jira.AdapterTest do
     assert {:ok, ["10001"]} = JiraAdapter.fetch_issues_by_ids(["10001"])
     assert_receive {:jira_ids_called, ["10001"]}
 
+    assert {:error, :not_supported} =
+             JiraAdapter.fetch_issues_updated_since(["Done"], "2026-01-01T00:00:00Z")
+
     assert [%{"name" => "jira_rest"}] = JiraAdapter.agent_tool_specs()
 
     assert JiraAdapter.execute_agent_tool(

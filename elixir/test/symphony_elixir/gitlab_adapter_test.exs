@@ -64,6 +64,9 @@ defmodule SymphonyElixir.GitLab.AdapterTest do
     assert {:ok, ["42"]} = GitLabAdapter.fetch_issues_by_ids(["42"])
     assert_receive {:gitlab_ids_called, ["42"]}
 
+    assert {:error, :not_supported} =
+             GitLabAdapter.fetch_issues_updated_since(["closed"], "2026-01-01T00:00:00Z")
+
     assert [%{"name" => "gitlab_api"}] = GitLabAdapter.agent_tool_specs()
 
     assert GitLabAdapter.execute_agent_tool(

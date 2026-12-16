@@ -58,6 +58,9 @@ defmodule SymphonyElixir.Asana.AdapterTest do
     assert {:ok, ["42"]} = AsanaAdapter.fetch_issues_by_ids(["42"])
     assert_receive {:asana_ids_called, ["42"]}
 
+    assert {:error, :not_supported} =
+             AsanaAdapter.fetch_issues_updated_since(["Done"], "2026-01-01T00:00:00Z")
+
     assert [%{"name" => "asana_api"}] = AsanaAdapter.agent_tool_specs()
 
     assert AsanaAdapter.execute_agent_tool(

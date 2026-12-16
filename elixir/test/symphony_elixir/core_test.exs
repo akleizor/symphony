@@ -2563,4 +2563,26 @@ defmodule SymphonyElixir.CoreTest do
       File.rm_rf(test_root)
     end
   end
+
+  test "memory tracker ignores issues without updated_at when filtering updated_since" do
+    previous = Application.get_env(:symphony_elixir, :memory_tracker_issues)
+
+    on_exit(fn ->
+      if is_nil(previous) do
+        Application.delete_env(:symphony_elixir, :memory_tracker_issues)
+      else
+        Application.put_env(:symphony_elixir, :memory_tracker_issues, previous)
+      end
+    end)
+
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+      %Issue{id: "nil-ts", identifier: "MT-NIL", title: "No timestamp", state: "Done", updated_at: nil}
+    ])
+
+    assert {:ok, []} =
+             SymphonyElixir.Tracker.Memory.fetch_issues_updated_since(
+               ["Done"],
+               "2026-01-01T00:00:00Z"
+             )
+  end
 end
