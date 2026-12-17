@@ -748,6 +748,59 @@ defmodule SymphonyElixir.CoreTest do
     end
   end
 
+  for sweep <- [:startup, :poll] do
+    test "the #{sweep} terminal sweep keeps updates that arrive during cleanup" do
+      root = Path.join(System.tmp_dir!(), "symphony-terminal-#{System.unique_integer([:positive])}")
+      marker = Path.join(root, "hook-started")
+      fifo = Path.join(root, "release-hook")
+      previous_memory_issues = Application.get_env(:symphony_elixir, :memory_tracker_issues)
+
+      on_exit(fn ->
+        restore_app_env(:memory_tracker_issues, previous_memory_issues)
+        File.rm_rf(root)
+      end)
+
+      first = %Issue{id: "701", identifier: "MT-701", state: "Closed", updated_at: DateTime.utc_now()}
+      File.mkdir_p!(Path.join(root, first.identifier))
+      assert {"", 0} = System.cmd("mkfifo", [fifo])
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        tracker_kind: "memory",
+        workspace_root: root,
+        tracker_terminal_states: ["Closed"],
+        hook_before_remove: "if [ \"${PWD##*/}\" = MT-701 ]; then : > \"#{marker}\"; read -r _ < \"#{fifo}\"; fi"
+      )
+
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [first])
+
+      task =
+        Task.async(fn ->
+          case unquote(sweep) do
+            :startup ->
+              {:ok, state} = Orchestrator.init([])
+              state
+
+            :poll ->
+              Orchestrator.reconcile_terminal_workspaces_for_test(%Orchestrator.State{})
+          end
+        end)
+
+      assert eventually_value(fn -> if File.exists?(marker), do: true end)
+      closed_at = DateTime.utc_now()
+      second = %Issue{id: "702", identifier: "MT-702", state: "Closed", updated_at: closed_at}
+      second_workspace = Path.join(root, second.identifier)
+      File.mkdir_p!(second_workspace)
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [first, second])
+      assert {"", 0} = System.cmd("sh", ["-c", "printf 'done\\n' > \"$1\"", "sh", fifo])
+      state = Task.await(task)
+
+      # Even without the API consistency overlap, the next read must cover a close during the hook.
+      assert DateTime.compare(state.terminal_poll_since, closed_at) == :lt
+      Orchestrator.reconcile_terminal_workspaces_for_test(state)
+      refute File.exists?(second_workspace)
+    end
+  end
+
   test "missing running issues stop active agents without cleaning the workspace" do
     test_root =
       Path.join(

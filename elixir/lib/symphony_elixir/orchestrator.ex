@@ -65,6 +65,7 @@ defmodule SymphonyElixir.Orchestrator do
     case Config.settings() do
       {:ok, config} ->
         now_ms = System.monotonic_time(:millisecond)
+        sweep_started_at = DateTime.utc_now()
 
         state = %State{
           poll_interval_ms: config.polling.interval_ms,
@@ -75,7 +76,7 @@ defmodule SymphonyElixir.Orchestrator do
           tick_token: nil,
           terminal_poll_since:
             case run_terminal_workspace_cleanup() do
-              :ok -> DateTime.utc_now()
+              :ok -> sweep_started_at
               :error -> nil
             end,
           task_supervisor: Keyword.get(opts, :task_supervisor, SymphonyElixir.TaskSupervisor),
@@ -395,10 +396,12 @@ defmodule SymphonyElixir.Orchestrator do
       |> Enum.filter(&(&1 != ""))
       |> MapSet.new()
 
+    sweep_started_at = DateTime.utc_now()
+
     case fetch_terminal_issues_since(terminal_states, state.terminal_poll_since) do
       {:ok, issues} ->
         Enum.each(issues, &cleanup_terminal_issue(&1, terminal_set))
-        %{state | terminal_poll_since: DateTime.utc_now()}
+        %{state | terminal_poll_since: sweep_started_at}
 
       {:error, :not_supported} ->
         Logger.info("Tracker has no incremental terminal read; workspaces of closed issues are cleaned at startup only")

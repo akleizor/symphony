@@ -858,8 +858,9 @@ observed, so its workspace would stay until the next restart.
 
 Each poll therefore:
 
-1. Reads issues in terminal states updated since the previous read. The `since` value is the
-   previous read's completion time minus 60 s, so an update during the request is not skipped.
+1. Reads issues in terminal states updated since the previous successful read began, minus
+   60 s. The same rule applies to the startup read. An update during a request or its cleanup
+   hooks remains eligible for the next poll.
 2. Removes the workspace of each returned issue whose state is terminal.
 3. Advances the watermark on success only; a failed read is logged and retried on the next poll.
 4. If the startup cleanup's fetch failed, the first poll retries the full terminal read.
